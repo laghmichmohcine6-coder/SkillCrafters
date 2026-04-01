@@ -836,9 +836,19 @@ input  { font-family: var(--db-f-body); }
 
 /* ─── Sidebar overlay (mobile) ───────────────── */
 .db-sb-overlay {
-  display: none; position: fixed; inset: 0;
-  background: rgba(0,0,0,.4); z-index: 190;
-  backdrop-filter: blur(4px);
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,.45);
+  /* CRITICAL: pointer-events none by default so the overlay NEVER intercepts
+     touch events when it is not meant to be active.
+     display:none/block was removed — toggling display mid-touch swallows the
+     touch event chain on iOS Safari and Android Chrome. */
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  /* z-index 150 — below the sidebar (200) AND below the sidebar's children.
+     The sidebar must always be the topmost hit-test target. */
+  z-index: 150;
+  /* backdrop-filter removed — it blurred the entire page on mobile */
 }
 
 /* ─── RESPONSIVE ─────────────────────────────── */
@@ -851,10 +861,30 @@ input  { font-family: var(--db-f-body); }
   .db-sidebar {
     position: fixed; left: 0; top: 0; height: 100%;
     width: 252px; transform: translateX(-100%);
+    /* Sidebar z-index MUST be above the overlay (150) at all times */
     z-index: 200;
+    /* CRITICAL: disable backdrop-filter on mobile.
+       backdrop-filter on a position:fixed element creates a new stacking
+       context that causes the blur to bleed onto the rest of the page,
+       producing the greyed-out screen bug reported previously.
+       Use a solid background instead. */
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(240,242,255,0.99);
+  }
+  [data-theme="dark"] .db-sidebar {
+    background: rgba(10,9,20,0.99);
   }
   .db-sidebar.open { transform: translateX(0); }
-  .db-sb-overlay.visible { display: block; }
+  /* .visible uses opacity + pointer-events (defined globally above) — NOT display:block */
+  .db-sb-overlay.visible {
+    opacity: 1;
+    /* CRITICAL: pointer-events only on the area OUTSIDE the sidebar.
+       We cannot clip the overlay to exclude the sidebar area with CSS alone,
+       but by keeping z-index at 150 (below sidebar at 200), the sidebar's
+       children are always the top hit-test target on their area. */
+    pointer-events: auto;
+  }
   .db-topbar { grid-column: 1; }
   .db-main   { grid-column: 1; }
   .db-ham-btn { display: flex; }
@@ -952,4 +982,3 @@ section { animation: fade-up .32s var(--ease) both; }
 .btn-continue[style*="rgba(109,201,122"] {
   pointer-events: none;
 }
-

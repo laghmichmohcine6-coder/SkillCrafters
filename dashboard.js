@@ -109,6 +109,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   renderAll(user);
 
+  /* ── Mobile nav touch binding (must run after renderAll so DOM is ready) ── */
+  _initMobileNav();
+
   /* ── Search ── */
   const searchInput = document.querySelector('.db-search input');
   if (searchInput) {
@@ -552,20 +555,39 @@ var SECTIONS       = ['overview', 'courses', 'jobs', 'badges', 'activity', 'prof
 var SECTION_LABELS = { overview: 'Overview', courses: 'My Courses', jobs: 'Opportunities', badges: 'Badges', activity: 'Activity Log', profile: 'Profile' };
 
 window.showSection = function (name) {
+  /* 1. Show target section, hide all others */
   SECTIONS.forEach(function (s) {
-    var el = document.getElementById('sec-' + s);
-    if (el) el.style.display = s === name ? '' : 'none';
+    var sec = document.getElementById('sec-' + s);
+    if (sec) sec.style.display = s === name ? '' : 'none';
   });
+
+  /* 2. Update active state on nav items */
   document.querySelectorAll('.sb-nav-item').forEach(function (item) {
-    var onclick = item.getAttribute('onclick') || '';
-    item.classList.toggle('active', onclick.indexOf("'" + name + "'") !== -1);
+    var sec = item.getAttribute('data-section') || '';
+    if (!sec) {
+      var m = (item.getAttribute('onclick') || '').match(/showSection\(['"]([^'"]+)['"]\)/);
+      sec = m ? m[1] : '';
+    }
+    item.classList.toggle('active', sec === name);
   });
+
+  /* 3. Update topbar title */
   _setText('topbarTitle', SECTION_LABELS[name] || name);
-  closeSidebar();
+
+  /* 4. Scroll main content to top */
   var main = document.getElementById('dbMain');
   if (main) main.scrollTop = 0;
 
-  /* Populate profile section with live user data */
+  /* 5. CRITICAL: close sidebar AFTER a brief delay.
+        Calling closeSidebar() synchronously inside a touch handler mutates
+        the DOM (removes .open / .visible classes, triggers CSS transitions)
+        before the touchend event fully resolves. Mobile browsers (iOS Safari,
+        Android Chrome) interpret this DOM change as the touch target
+        disappearing and silently cancel the click — making every nav tap
+        appear to do nothing. The 60ms delay lets the event chain complete. */
+  setTimeout(function () { closeSidebar(); }, 60);
+
+  /* 6. Populate profile section on demand */
   if (name === 'profile') {
     var u = window.SC && window.SC.Session.getUser();
     if (!u) return;
@@ -575,38 +597,113 @@ window.showSection = function (name) {
     var courses  = Object.keys(u.enrolledCourses || {}).length;
     var badges   = (u.earnedBadges || []).length;
     var streak   = u.streak || 0;
-
-    var el = function(id) { return document.getElementById(id); };
+    var elById = function (id) { return document.getElementById(id); };
     ['profileAvatar', 'profileFullName'].forEach(function (id) {
-      var node = el(id);
+      var node = elById(id);
       if (!node) return;
-      if (id === 'profileAvatar') node.textContent = initials;
+      if (id === 'profileAvatar')   node.textContent = initials;
       if (id === 'profileFullName') node.textContent = fullName.trim() || 'Learner';
     });
-    if (el('profileEmail'))      el('profileEmail').textContent      = u.email || '—';
-    if (el('profileNameField'))  el('profileNameField').textContent  = fullName.trim() || '—';
-    if (el('profileEmailField')) el('profileEmailField').textContent = u.email || '—';
-    if (el('profileLevel'))      el('profileLevel').textContent      = 'Level ' + level;
-    if (el('profileXP'))         el('profileXP').textContent         = (u.xp || 0) + ' XP';
-    if (el('profileStatCourses')) el('profileStatCourses').textContent = courses;
-    if (el('profileStatXP'))      el('profileStatXP').textContent      = u.xp || 0;
-    if (el('profileStatBadges'))  el('profileStatBadges').textContent  = badges;
-    if (el('profileStatStreak'))  el('profileStatStreak').textContent  = streak;
+    if (elById('profileEmail'))       elById('profileEmail').textContent       = u.email || '—';
+    if (elById('profileNameField'))   elById('profileNameField').textContent   = fullName.trim() || '—';
+    if (elById('profileEmailField'))  elById('profileEmailField').textContent  = u.email || '—';
+    if (elById('profileLevel'))       elById('profileLevel').textContent       = 'Level ' + level;
+    if (elById('profileXP'))          elById('profileXP').textContent          = (u.xp || 0) + ' XP';
+    if (elById('profileStatCourses')) elById('profileStatCourses').textContent = courses;
+    if (elById('profileStatXP'))      elById('profileStatXP').textContent      = u.xp || 0;
+    if (elById('profileStatBadges'))  elById('profileStatBadges').textContent  = badges;
+    if (elById('profileStatStreak'))  elById('profileStatStreak').textContent  = streak;
   }
 };
 
-window.openSidebar  = function () {
+window.openSidebar = function () {
   var sb = document.getElementById('dbSidebar');
   var ov = document.getElementById('sbOverlay');
   if (sb) sb.classList.add('open');
   if (ov) ov.classList.add('visible');
+  /* Prevent background scroll while sidebar is open on mobile */
+  document.body.style.overflow = 'hidden';
 };
+
 window.closeSidebar = function () {
   var sb = document.getElementById('dbSidebar');
   var ov = document.getElementById('sbOverlay');
   if (sb) sb.classList.remove('open');
   if (ov) ov.classList.remove('visible');
+  document.body.style.overflow = '';
 };
+
+/* ─────────────────────────────────────────────────────────────
+   MOBILE NAV BINDING
+   ─────────────────────────────────────────────────────────────
+   Why we can't rely solely on inline onclick + href="#":
+
+   1. href="#" fires the browser's hash-navigation on mobile BEFORE onclick,
+      causing a scroll-to-top that interrupts the touch sequence.
+
+   2. return false in an inline onclick string does NOT reliably prevent
+      default on all mobile browsers — it only works if the handler is a
+      function that returns false, not an expression in an attribute.
+
+   3. When showSection() mutates the DOM synchronously (hiding/showing
+      sections, removing .active), mobile WebKit cancels any pending click
+      event on elements that move or change during the touch — so even if
+      onclick fires, the section switch appears to not happen.
+
+   Solution: addEventListener with touchend (fires immediately on finger
+   lift, before the 300ms click delay) + click (desktop fallback).
+   touchend calls preventDefault() to stop href="#" from running.
+   A _touchHandled flag prevents double-fire when both events occur.
+   ───────────────────────────────────────────────────────────── */
+function _initMobileNav() {
+  document.querySelectorAll('.sb-nav-item').forEach(function (item) {
+    /* Stamp data-section for reliable matching (avoids fragile onclick parsing) */
+    if (!item.getAttribute('data-section')) {
+      var m = (item.getAttribute('onclick') || '').match(/showSection\(['"]([^'"]+)['"]\)/);
+      if (m) item.setAttribute('data-section', m[1]);
+    }
+
+    function _activate(e) {
+      var section = item.getAttribute('data-section');
+      if (!section) return;
+
+      /* Prevent href="#" from triggering hash navigation / scroll */
+      e.preventDefault();
+      e.stopPropagation();
+
+      /* Double-fire guard: touchend sets flag, click checks it */
+      if (e.type === 'touchend') {
+        item._navTouchFired = true;
+        clearTimeout(item._navTouchTimer);
+        item._navTouchTimer = setTimeout(function () {
+          item._navTouchFired = false;
+        }, 600);
+      } else if (e.type === 'click' && item._navTouchFired) {
+        item._navTouchFired = false;
+        return;
+      }
+
+      showSection(section);
+    }
+
+    item.addEventListener('touchend', _activate, { passive: false });
+    item.addEventListener('click',    _activate);
+  });
+
+  /* Overlay: close on tap */
+  var overlay = document.getElementById('sbOverlay');
+  if (overlay) {
+    overlay.addEventListener('touchend', function (e) {
+      e.preventDefault();
+      closeSidebar();
+    }, { passive: false });
+  }
+
+  /* Escape key to close sidebar */
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeSidebar();
+  });
+}
 
 /* ══════════════════════════════════════════════════
    HTML BUILDERS
